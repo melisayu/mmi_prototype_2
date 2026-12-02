@@ -232,6 +232,74 @@
         // game.html, so the element exists already).
         const canvasElement = document.getElementById('companionCanvas');
 
+        // --- Hand cursor over the fox ---
+        // While the mouse is over the fox itself (its non-transparent pixels,
+        // not just its canvas box) the cursor becomes a hand. The canvas has
+        // pointer-events: none, so a CSS cursor on it would never apply;
+        // instead a class on <body> is toggled on every mouse move.
+
+        // Cursor over the fox: 'grab' is an open hand. A custom image also works,
+        // e.g. 'url("assets/PetHand.png") 16 16, grab' (hotspot at 16,16).
+        const PET_HOVER_CURSOR = 'grab';
+        // Cursor while the mouse button is held down over the fox (a closed hand).
+        const PET_HOVER_CURSOR_PRESSED = 'grabbing';
+        // 0-255: pixels with less alpha than this do not count as "on the fox".
+        const PET_HOVER_ALPHA_THRESHOLD = 20;
+        // The hit-test mask is the pet image shrunk by this factor (saves memory).
+        const PET_MASK_DOWNSCALE = 4;
+
+        // Where the pet body was last drawn on the canvas (set in draw()).
+        let petDrawRect = null;
+
+        // Force the cursor over everything, since grid cells set their own.
+        const cursorStyle = document.createElement('style');
+        cursorStyle.textContent = `
+            body.pet-hover, body.pet-hover * { cursor: ${PET_HOVER_CURSOR} !important; }
+            body.pet-hover:active, body.pet-hover:active * { cursor: ${PET_HOVER_CURSOR_PRESSED} !important; }`;
+        document.head.appendChild(cursorStyle);
+
+        // Small copy of the pet body image whose alpha channel tells fox from empty space.
+        let petMask = null;
+        const maskImage = new Image();
+        maskImage.onload = () => {
+            const width = Math.max(1, Math.round(maskImage.naturalWidth / PET_MASK_DOWNSCALE));
+            const height = Math.max(1, Math.round(maskImage.naturalHeight / PET_MASK_DOWNSCALE));
+            const maskCanvas = document.createElement('canvas');
+            maskCanvas.width = width;
+            maskCanvas.height = height;
+            const ctx = maskCanvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(maskImage, 0, 0, width, height);
+            petMask = { ctx: ctx, width: width, height: height };
+        };
+        maskImage.src = PET_IMAGE_PATH;
+
+        // True when the page position (clientX, clientY) lies on a visible pixel of the fox.
+        function isCursorOnPet(clientX, clientY) {
+            if (!petMask || !petDrawRect) {
+                return false;
+            }
+            const rect = canvasElement.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) {
+                return false; // grid screen hidden
+            }
+            // Page position -> canvas drawing coordinates.
+            const canvasX = (clientX - rect.left) * (p.width / rect.width);
+            const canvasY = (clientY - rect.top) * (p.height / rect.height);
+            // Canvas position -> fraction (0..1) across the drawn pet image.
+            const fx = (canvasX - petDrawRect.x) / petDrawRect.width;
+            const fy = (canvasY - petDrawRect.y) / petDrawRect.height;
+            if (fx < 0 || fx >= 1 || fy < 0 || fy >= 1) {
+                return false;
+            }
+            const px = Math.floor(fx * petMask.width);
+            const py = Math.floor(fy * petMask.height);
+            return petMask.ctx.getImageData(px, py, 1, 1).data[3] > PET_HOVER_ALPHA_THRESHOLD;
+        }
+
+        document.addEventListener('mousemove', (event) => {
+            document.body.classList.toggle('pet-hover', isCursorOnPet(event.clientX, event.clientY));
+        });
+
         p.setup = async function () {
             // Attach the sketch to the existing #companionCanvas element
             // instead of letting p5 create a new canvas.
@@ -268,6 +336,9 @@
             const drawHeight = petImage.height * scale;
             const drawX = (p.width - drawWidth) / 2;
             const drawY = p.height - drawHeight;
+
+            // Remember where the pet body is drawn, for the hand-cursor hit test.
+            petDrawRect = { x: drawX, y: drawY, width: drawWidth, height: drawHeight };
 
             // Check whether the smoothed gaze is within the bounding box
             // around the drawn image and update petLookedAt accordingly.
