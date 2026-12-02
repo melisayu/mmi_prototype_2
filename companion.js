@@ -39,6 +39,62 @@
     // the Sad attention-seeking emotion.
     let emotionReturnTimeout = null;
 
+    // Sounds that go with the pet's emotions. When the pet switches to an
+    // emotion listed here, the matching file plays once. Emotions that are
+    // not listed (Content, Confused, Sound) are silent. The files live in
+    // assets/ next to the emotion images; add more entries to give other
+    // emotions a sound.
+    const EMOTION_SOUNDS = {
+        Happy: 'assets/pet_happy.mp3',
+        Sad: 'assets/pet_unhappy.mp3',
+    };
+
+    // Volume of all pet sounds, from 0 (silent) to 1 (full volume).
+    const PET_SOUND_VOLUME = 0.5;
+
+    // One Audio object per sound, created once so the files are preloaded.
+    const petSounds = {};
+    for (const [emotion, path] of Object.entries(EMOTION_SOUNDS)) {
+        const audio = new Audio(path);
+        audio.preload = 'auto';
+        audio.volume = PET_SOUND_VOLUME;
+        petSounds[emotion] = audio;
+    }
+
+    // Play the sound that belongs to an emotion from the start. Does nothing
+    // for emotions without a sound (and for null).
+    function playEmotionSound(emotion) {
+        const audio = petSounds[emotion];
+        if (!audio) {
+            return;
+        }
+        audio.currentTime = 0;
+        audio.play().catch((error) => console.warn('Pet sound blocked:', error));
+    }
+
+    // Stop every pet sound that is currently playing.
+    function stopAllPetSounds() {
+        for (const audio of Object.values(petSounds)) {
+            audio.pause();
+            audio.currentTime = 0;
+        }
+    }
+
+    // Browsers only allow sound after the user has clicked something. game.js
+    // calls this from the Start button so every later play() is allowed.
+    window.unlockPetSounds = function () {
+        for (const audio of Object.values(petSounds)) {
+            audio.muted = true;
+            audio.play()
+                .then(() => {
+                    audio.pause();
+                    audio.currentTime = 0;
+                    audio.muted = false;
+                })
+                .catch(() => { audio.muted = false; });
+        }
+    };
+
     // Active glance target in page coordinates, or null when the pupils are
     // not glancing. Set by glanceAt() and by the random glancing in
     // updateRandomGlance(); while it is active the pupils look at this
@@ -449,6 +505,7 @@
     window.setPetEmotion = function (emotion) {
         if (emotion === null || PET_EMOTIONS.includes(emotion)) {
             currentEmotion = emotion;
+            playEmotionSound(emotion); // The sound follows the emotion change
         } else {
             console.warn(`Unknown pet emotion: ${emotion}. Expected one of: ${PET_EMOTIONS.join(', ')}, or null.`);
         }
@@ -479,7 +536,7 @@
             emotionReturnTimeout = null;
         }
         seekingAttention = true;
-        currentEmotion = 'Sad';
+        window.setPetEmotion('Sad');
         onPetted = callback;
     };
 
@@ -530,6 +587,7 @@
         }
         if (seekingAttention) {
             seekingAttention = false;
+            stopAllPetSounds();
             // Reward the petting with a happy expression before returning
             // to Content.
             showEmotionThenContent('Happy', HAPPY_EMOTION_DURATION);

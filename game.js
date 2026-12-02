@@ -117,6 +117,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Start the game
     startButton.addEventListener('click', () => {
+        if (window.unlockPetSounds) window.unlockPetSounds(); 
         startScreen.classList.remove('active');
         pointsScreen.classList.add('active');
         startWebGazer();
