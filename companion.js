@@ -197,6 +197,135 @@
     // the grid.
     const GRID_LOOK_BOX_PADDING = 50;
 
+    // --- Differences between the conditions ---------------------------------
+    //
+    // Gaze-responsive condition: the pet reacts to the participant's EYES.
+    //   - Its pupils follow the smoothed gaze point (it looks where you look).
+    //   - When you look at the pet it looks straight back (eye contact) and,
+    //     after EYE_CONTACT_HAPPY_AFTER_MS, briefly turns Happy.
+    //   - When you look away it first turns Confused with a questioning sound
+    //     (after LOOK_AWAY_CONFUSED_AFTER_MS), then Sad if you stay away
+    //     (after LOOK_AWAY_SAD_AFTER_MS). Both last until you look back.
+    //     "Looking away" means either: no face is found (head turned away,
+    //     left the screen), or the gaze is outside the task area: the grid
+    //     plus AWAY_AREA_PADDING_PX around it. Looking at the pet never
+    //     counts as looking away.
+    //
+    // No-gaze condition: the pet ignores the eyes and does comparable things
+    // at random moments, so both conditions show a similar amount of
+    // behaviour and only the link with the participant's gaze differs.
+    //   - Its pupils follow the cursor on the grid and glance at random points.
+    //   - Every RANDOM_REACTION_MIN/MAX_INTERVAL it randomly turns Sad (for
+    //     RANDOM_SAD_MIN/MAX_DURATION), Confused (with the same sound) or
+    //     briefly Happy.
+    //
+    // Both conditions: blinking, the attention request + petting, and the
+    // Confused reaction to an unprompted double click stay the same.
+
+    // Gaze condition
+    const LOOK_AWAY_CONFUSED_AFTER_MS = 1500; // no face this long -> Confused + sound
+    const LOOK_AWAY_SAD_AFTER_MS = 4000;      // no face this long -> Sad
+
+    // The task area: the grid plus this many pixels on every side. Gaze
+    // outside it counts as looking away. Make it bigger when the pet reacts
+    // while the participant is still working (e.g. looking at the input box
+    // under the grid), smaller when it reacts too late.
+    const AWAY_AREA_PADDING_PX = 200;
+
+    // Draw a dashed outline of the task area and a dot at the gaze, to tune
+    // AWAY_AREA_PADDING_PX. Set back to false before running participants!
+    const DEBUG_SHOW_AWAY_AREA = false;
+    const EYE_CONTACT_HAPPY_AFTER_MS = 800;   // looking at the pet this long -> Happy
+    const EYE_CONTACT_HAPPY_DURATION = 1500;  // how long that Happy lasts
+    const EYE_CONTACT_COOLDOWN_MS = 10000;    // minimum time between two eye-contact Happies
+
+    // No-gaze condition
+    const RANDOM_REACTION_MIN_INTERVAL = 15000;
+    const RANDOM_REACTION_MAX_INTERVAL = 40000;
+    const RANDOM_SAD_MIN_DURATION = 2000;
+    const RANDOM_SAD_MAX_DURATION = 5000;
+    const RANDOM_CONFUSED_DURATION = 2500;
+    const RANDOM_HAPPY_DURATION = EYE_CONTACT_HAPPY_DURATION;
+
+    // Volume of the questioning sound (0 = silent, 1 = full volume).
+    const SOUND_VOLUME = 0.5;
+
+    // True in the gaze-responsive condition. Also accepts the text "true",
+    // which is how the setting comes back out of localStorage.
+    function isGazeCondition() {
+        return window.gaze_responsive === true || window.gaze_responsive === 'true';
+    }
+
+    // Reactions only run while the grid screen (and so the pet) is visible.
+    function isPetVisible() {
+        const rect = document.getElementById('companionCanvas').getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    }
+
+    // Reaction state (see updateReactions inside the sketch).
+    let awayState = null;          // gaze: null, 'Confused' or 'Sad' while no face is found
+    let awaySince = null;          // gaze: when the participant started looking away
+    let lookingAtPetSince = null;  // gaze: when the gaze arrived on the pet
+    let eyeContactRewarded = false;
+    let lastEyeContactHappyAt = -Infinity;
+    let nextRandomReactionAt = null; // no-gaze: performance.now() of the next random reaction
+
+    // --- Sound ---------------------------------------------------------------
+    // A short rising "hm?" tone, generated with the Web Audio API so no sound
+    // file is needed. Browsers only allow sound after the user has clicked
+    // something, so the audio is unlocked on the first click (the participant
+    // clicks plenty before the grid appears).
+    let audioContext = null;
+
+    function getAudioContext() {
+        if (audioContext === null) {
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) {
+                return null;
+            }
+            audioContext = new AudioContextClass();
+        }
+        if (audioContext.state === 'suspended') {
+            audioContext.resume();
+        }
+        return audioContext;
+    }
+
+    document.addEventListener('click', getAudioContext, true);
+
+    function playConfusedSound() {
+        const ctx = getAudioContext();
+        if (!ctx) {
+            console.warn('playConfusedSound: this browser has no Web Audio support.');
+            return;
+        }
+        if (ctx.state !== 'running') {
+            console.warn(`playConfusedSound: audio is "${ctx.state}" - the browser only allows sound after a click on the page.`);
+        }
+        const t = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        // Triangle wave: still soft, but much better audible on laptop
+        // speakers than a pure sine.
+        osc.type = 'triangle';
+        // Rising pitch sounds like a question ("hm?")
+        osc.frequency.setValueAtTime(500, t);
+        osc.frequency.exponentialRampToValueAtTime(1000, t + 0.35);
+        // Quick fade in, hold, fade out so it doesn't click
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(SOUND_VOLUME, t + 0.03);
+        gain.gain.setValueAtTime(SOUND_VOLUME, t + 0.3);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.55);
+    }
+
+    // For testing: type testPetSound() in the browser console (F12) after
+    // clicking somewhere on the page.
+    window.testPetSound = playConfusedSound;
+
     // Smoothed gaze position relative to the canvas, or null before
     // webgazer has produced its first smoothed sample.
     // let gazeCanvasX = null;
@@ -349,8 +478,16 @@
             checkGazeOverGrid();
 
             // Start a random glance when one is due (see
-            // updateRandomGlance()).
-            updateRandomGlance();
+            // updateRandomGlance()). Only in the no-gaze condition: in the
+            // gaze condition the pupils follow the eyes instead.
+            if (!isGazeCondition()) {
+                updateRandomGlance();
+            }
+
+            // Emotional reactions: to the eyes in the gaze condition, at
+            // random moments in the no-gaze condition.
+            updateReactions();
+            updateDebugOverlay();
 
             p.image(petImage, drawX, drawY, drawWidth, drawHeight);
 
@@ -421,8 +558,17 @@
             if (glancing) {
                 lookat_x = glanceTarget.x - rect.left;
                 lookat_y = glanceTarget.y - rect.top;
-            } else if (isCursorInGrid() &&
-                    !(window.gaze_responsive === true && petLookedAt)) {
+            } else if (isGazeCondition()) {
+                // Gaze condition: look where the participant looks. While
+                // they look at the pet, or no face is found, the pupils stay
+                // centred, so the pet looks straight back at them.
+                if (window.face_found === true && !petLookedAt &&
+                        typeof smoothed_gaze_x === 'number' && typeof smoothed_gaze_y === 'number') {
+                    lookat_x = smoothed_gaze_x - rect.left;
+                    lookat_y = smoothed_gaze_y - rect.top;
+                }
+            } else if (isCursorInGrid()) {
+                // No-gaze condition: follow the cursor on the grid.
                 lookat_x = cursorX - rect.left;
                 lookat_y = cursorY - rect.top;
             }
@@ -568,6 +714,178 @@
             }
         }
 
+        // The pet's own emotional reactions, called every frame. See the
+        // "Differences between the conditions" comment at the top. Nothing
+        // happens while the pet is hidden or asking for attention (its Sad
+        // attention request and the petting take priority).
+        function updateReactions() {
+            const now = performance.now();
+
+            if (!isPetVisible() || seekingAttention) {
+                // Leaving the grid while looking away: back to Content.
+                // (Not while seeking attention: that Sad must stay.)
+                if (awayState !== null && !seekingAttention) {
+                    setSustainedEmotion('Content');
+                }
+                awayState = null;
+                awaySince = null;
+                lookingAtPetSince = null;
+                nextRandomReactionAt = null;
+                return;
+            }
+
+            if (isGazeCondition()) {
+                updateGazeReactions(now);
+            } else {
+                updateRandomReactions(now);
+            }
+        }
+
+        // The task area in page coordinates: the grid container plus
+        // AWAY_AREA_PADDING_PX on every side.
+        function getTaskArea() {
+            const rect = gridContainer.getBoundingClientRect();
+            return {
+                left: rect.left - AWAY_AREA_PADDING_PX,
+                right: rect.right + AWAY_AREA_PADDING_PX,
+                top: rect.top - AWAY_AREA_PADDING_PX,
+                bottom: rect.bottom + AWAY_AREA_PADDING_PX,
+            };
+        }
+
+        // True when the smoothed gaze lies outside the task area. Looking at
+        // the pet is never "outside": that is eye contact.
+        function isGazeOutsideTaskArea() {
+            if (petLookedAt || typeof smoothed_gaze_x !== 'number' || typeof smoothed_gaze_y !== 'number') {
+                return false;
+            }
+            const area = getTaskArea();
+            return smoothed_gaze_x < area.left || smoothed_gaze_x > area.right ||
+                smoothed_gaze_y < area.top || smoothed_gaze_y > area.bottom;
+        }
+
+        // Debug overlay (see DEBUG_SHOW_AWAY_AREA): dashed box = task area
+        // (red while looking away), small dot = smoothed gaze.
+        let debugAreaElement = null;
+        let debugGazeElement = null;
+        function updateDebugOverlay() {
+            if (!DEBUG_SHOW_AWAY_AREA) {
+                return;
+            }
+            if (debugAreaElement === null) {
+                debugAreaElement = document.createElement('div');
+                debugAreaElement.style.cssText = 'position:fixed;pointer-events:none;z-index:9998;border:2px dashed green;';
+                debugGazeElement = document.createElement('div');
+                debugGazeElement.style.cssText = 'position:fixed;pointer-events:none;z-index:9999;width:12px;height:12px;border-radius:50%;background:blue;transform:translate(-50%,-50%);';
+                document.body.appendChild(debugAreaElement);
+                document.body.appendChild(debugGazeElement);
+            }
+            const show = isPetVisible() && isGazeCondition();
+            debugAreaElement.style.display = show ? 'block' : 'none';
+            debugGazeElement.style.display = show && typeof smoothed_gaze_x === 'number' ? 'block' : 'none';
+            if (!show) {
+                return;
+            }
+            const area = getTaskArea();
+            debugAreaElement.style.left = area.left + 'px';
+            debugAreaElement.style.top = area.top + 'px';
+            debugAreaElement.style.width = (area.right - area.left) + 'px';
+            debugAreaElement.style.height = (area.bottom - area.top) + 'px';
+            debugAreaElement.style.borderColor = awaySince !== null ? 'red' : 'green';
+            debugGazeElement.style.left = smoothed_gaze_x + 'px';
+            debugGazeElement.style.top = smoothed_gaze_y + 'px';
+        }
+
+        // Gaze condition: Confused + sound, then Sad, while looking away;
+        // Happy on eye contact.
+        function updateGazeReactions(now) {
+            // Looking away: no face found, or gaze outside the task area
+            const lookingAway = window.face_found !== true || isGazeOutsideTaskArea();
+            if (!lookingAway) {
+                awaySince = null;
+            } else if (awaySince === null) {
+                awaySince = now;
+            }
+
+            if (awaySince === null) {
+                // Looked back: return to Content
+                if (awayState !== null) {
+                    awayState = null;
+                    setSustainedEmotion('Content');
+                    logReaction('Content');
+                }
+            } else {
+                const awayFor = now - awaySince;
+                if (awayFor >= LOOK_AWAY_SAD_AFTER_MS && awayState !== 'Sad') {
+                    awayState = 'Sad';
+                    setSustainedEmotion('Sad');
+                    logReaction('Sad');
+                } else if (awayFor >= LOOK_AWAY_CONFUSED_AFTER_MS && awayState === null) {
+                    awayState = 'Confused';
+                    setSustainedEmotion('Confused');
+                    playConfusedSound();
+                    logReaction('Confused');
+                }
+            }
+
+            // Eye contact: looking at the pet for a moment makes it Happy
+            if (petLookedAt && window.face_found === true) {
+                if (lookingAtPetSince === null) {
+                    lookingAtPetSince = now;
+                }
+            } else {
+                lookingAtPetSince = null;
+                eyeContactRewarded = false;
+            }
+
+            if (awayState === null && !eyeContactRewarded && lookingAtPetSince !== null &&
+                    now - lookingAtPetSince >= EYE_CONTACT_HAPPY_AFTER_MS &&
+                    now - lastEyeContactHappyAt >= EYE_CONTACT_COOLDOWN_MS) {
+                eyeContactRewarded = true;
+                lastEyeContactHappyAt = now;
+                showEmotionThenContent('Happy', EYE_CONTACT_HAPPY_DURATION);
+                logReaction('Happy');
+            }
+        }
+
+        // No-gaze condition: the same kinds of reactions at random moments.
+        function updateRandomReactions(now) {
+            if (nextRandomReactionAt === null) {
+                nextRandomReactionAt = now + p.random(RANDOM_REACTION_MIN_INTERVAL, RANDOM_REACTION_MAX_INTERVAL);
+                return;
+            }
+            if (now < nextRandomReactionAt) {
+                return;
+            }
+
+            // Pick Sad, Happy or Confused with equal chance, matching the
+            // three reactions of the gaze condition.
+            let duration;
+            const pick = p.random();
+            if (pick < 1 / 3) {
+                duration = p.random(RANDOM_SAD_MIN_DURATION, RANDOM_SAD_MAX_DURATION);
+                showEmotionThenContent('Sad', duration);
+                logReaction('Sad');
+            } else if (pick < 2 / 3) {
+                duration = RANDOM_CONFUSED_DURATION;
+                showEmotionThenContent('Confused', duration);
+                playConfusedSound();
+                logReaction('Confused');
+            } else {
+                duration = RANDOM_HAPPY_DURATION;
+                showEmotionThenContent('Happy', duration);
+                logReaction('Happy');
+            }
+            nextRandomReactionAt = now + duration +
+                p.random(RANDOM_REACTION_MIN_INTERVAL, RANDOM_REACTION_MAX_INTERVAL);
+        }
+
+        function logReaction(emotion) {
+            if (typeof window.logPetReaction === 'function') {
+                window.logPetReaction(emotion);
+            }
+        }
+
     });
 
     // Change the emotion shown on top of the pet body. Accepts one of the
@@ -596,6 +914,17 @@
             emotionReturnTimeout = null;
             window.setPetEmotion('Content');
         }, duration);
+    }
+
+    // Show an emotion that stays until something else changes it (e.g. Sad
+    // while the participant looks away). Cancels a pending return to
+    // Content, which would otherwise overwrite it.
+    function setSustainedEmotion(emotion) {
+        if (emotionReturnTimeout !== null) {
+            clearTimeout(emotionReturnTimeout);
+            emotionReturnTimeout = null;
+        }
+        window.setPetEmotion(emotion);
     }
 
     // Make the pet ask for attention

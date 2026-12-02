@@ -60,6 +60,28 @@ var smoothed_gaze_x;
 var smoothed_gaze_y;
 let gazeOverlay;
 
+// Whether WebGazer found a face in the latest frame. WebGazer calls the gaze
+// listener every frame with null when it can't find a face (participant
+// looks away, leaves, turns their head). companion.js uses this in the
+// gaze-responsive condition to make the pet sad when the participant looks
+// away from the screen.
+var face_found = false;
+
+// Log a reaction of the pet (an emotion it shows on its own, see
+// updateReactions in companion.js) in the same gameLog_ stream as the clicks.
+// type 'petReaction', target = the emotion shown ('Sad', 'Happy', 'Content').
+// Only logged while the grid screen is active.
+window.logPetReaction = function (emotion) {
+    if (!gridScreen || !gridScreen.classList.contains('active') || startTime === null) {
+        return;
+    }
+    let t = calculateTimeStamp();
+    while (localStorage.getItem('gameLog_' + t) !== null) {
+        t++;
+    }
+    localStorage.setItem('gameLog_' + t, JSON.stringify({ type: 'petReaction', target: emotion }));
+};
+
 document.addEventListener('DOMContentLoaded', () => {
     setupScreen = document.getElementById('setupScreen');
     setupButton = document.getElementById('setupButton');
@@ -154,8 +176,10 @@ async function startWebGazer() {
 
     webgazer.setGazeListener(function(data, elapsedTime) {
 	if (data == null) {
+		face_found = false;
 		return;
 	}
+	face_found = true;
 	gaze_x = data.x; //these x coordinates are relative to the viewport
 	gaze_y = data.y; //these y coordinates are relative to the viewport
 	updateSmoothedGaze(gaze_x, gaze_y);
@@ -633,15 +657,17 @@ function getLogEntries() {
 
 // Build a CSV string from the given log entries
 function entriesToCsv(entries) {
-    // Get settings from local storage
-    participant_name = localStorage.getItem('participant_name');
-    gaze_responsive = localStorage.getItem('gaze_responsive');
+    // Get settings from local storage. Read into local constants: assigning
+    // the global gaze_responsive here would turn it into the TEXT "true",
+    // after which companion.js no longer sees the gaze condition as on.
+    const participantSetting = localStorage.getItem('participant_name');
+    const gazeSetting = localStorage.getItem('gaze_responsive');
 
     const header = 'timestamp,participant_name,gaze_responsive,since_last_click,type,target,cell_value,userOnes,totalOnes';
     const rows = entries.map(entry => [
         entry.key.split('_')[1],
-        participant_name,
-        gaze_responsive,
+        participantSetting,
+        gazeSetting,
         entry.sinceLastClick ?? '',
         entry.type,
         entry.target ?? '',
